@@ -1,6 +1,7 @@
 import { IncomingMessage } from "node:http";
 import { TLSSocket } from "node:tls";
-import { parseCIDR, parse, IPv6, IPv4 } from "ipaddr.js";
+import ipaddr from "ipaddr.js";
+const { parseCIDR, parse, IPv6, IPv4 } = ipaddr;
 import * as config from "./config.ts";
 import { getSocketEndpoints } from "./server.ts";
 
@@ -14,8 +15,9 @@ interface RequestOrigin {
 }
 
 const FORWARDED_HEADER = "" + config.get("FORWARDED_HEADER");
+const ENFORCE_FORWARDED_SOURCE = config.get("ENFORCE_FORWARDED_SOURCE") as boolean;
 const cache = new WeakMap<IncomingMessage, RequestOrigin>();
-const cidrs: [IPv4 | IPv6, number][] = [];
+const cidrs: [ipaddr.IPv4 | ipaddr.IPv6, number][] = [];
 
 for (const str of FORWARDED_HEADER.split(",").map((s) => s.trim())) {
   try {
@@ -31,7 +33,7 @@ for (const str of FORWARDED_HEADER.split(",").map((s) => s.trim())) {
   }
 }
 
-function parseForwardedHeader(str: string): { [name: string]: string } {
+export function parseForwardedHeader(str: string): { [name: string]: string } {
   str = str.toLowerCase();
   const res: { [name: string]: string } = {};
   let keyIdx = 0;
@@ -76,11 +78,11 @@ function parseForwardedHeader(str: string): { [name: string]: string } {
   return res;
 }
 
-export function getRequestOrigin(request: IncomingMessage): RequestOrigin {
+export function getRequestOrigin(request: IncomingMessage, _getSocketEndpoints = getSocketEndpoints): RequestOrigin {
   let origin = cache.get(request);
   if (!origin) {
     const soc = request.socket;
-    const socketEndpoints = getSocketEndpoints(soc);
+    const socketEndpoints = _getSocketEndpoints(soc);
     origin = {
       localAddress: socketEndpoints.localAddress,
       localPort: socketEndpoints.localPort,
@@ -92,66 +94,76 @@ export function getRequestOrigin(request: IncomingMessage): RequestOrigin {
 
     const header = request.headers["forwarded"];
     if (header) {
-      const ip = parse(socketEndpoints.remoteAddress);
-      if (
-        cidrs.some((cidr) => ip.kind() === cidr[0].kind() && ip.match(cidr))
-      ) {
-        const parsed = parseForwardedHeader(header);
-
-        if (parsed["proto"] === "https") {
-          origin.encrypted = true;
-          origin.localPort = 443;
-        } else if (parsed["proto"] === "http") {
-          origin.encrypted = false;
-          origin.localPort = 80;
-        }
-
-        if (parsed["host"]) {
-          origin.host = parsed["host"];
-          const [, port] = parsed["host"].split(":", 2);
-          origin.localPort = +port || origin.localPort;
-        }
-
-        if (parsed["for"]) {
-          if (parsed["for"].startsWith("[")) {
-            const i = parsed["for"].lastIndexOf("]");
-            if (i >= 0) {
-              origin.remoteAddress = parsed["for"].slice(1, i);
-              origin.remotePort =
-                parseInt(parsed["for"].slice(i + 2)) || origin.remotePort;
-            }
-          } else {
-            const i = parsed["for"].lastIndexOf(":");
-            if (i >= 0) {
-              origin.remoteAddress = parsed["for"].slice(0, i);
-              origin.remotePort =
-                parseInt(parsed["for"].slice(i + 1)) || origin.remotePort;
-            } else {
-              origin.remoteAddress = parsed["for"];
-            }
+      // if cidrs is greater then 0 we want to check the remote address to ensure its in the list
+      if (ENFORCE_FORWARDED_SOURCE || cidrs.length > 0) {
+        try {
+          const remoteIp = parse(socketEndpoints.remoteAddress);
+          if (!cidrs.some((cidr) => remoteIp.kind() === cidr[0].kind() && remoteIp.match(cidr))) {
+            return origin;
           }
+        } catch(err: any) {
+          console.error("getRequestOrigin - ip.parse socketEndpoints.remoteAddress", socketEndpoints.remoteAddress, socketEndpoints);
+          // Not a valid IP either, ignore
+          return origin;
         }
+      }
 
-        if (parsed["by"]) {
-          if (parsed["by"].startsWith("[")) {
-            const i = parsed["by"].lastIndexOf("]");
-            if (i >= 0) {
-              origin.localAddress = parsed["by"].slice(1, i);
-              origin.localPort =
-                parseInt(parsed["by"].slice(i + 2)) || origin.localPort;
-            }
+      const parsed = parseForwardedHeader(header);
+
+      if (parsed["proto"] === "https") {
+        origin.encrypted = true;
+        origin.localPort = 443;
+      } else if (parsed["proto"] === "http") {
+        origin.encrypted = false;
+        origin.localPort = 80;
+      }
+
+      if (parsed["host"]) {
+        origin.host = parsed["host"];
+        const [, port] = parsed["host"].split(":", 2);
+        origin.localPort = +port || origin.localPort;
+      }
+
+      if (parsed["for"]) {
+        if (parsed["for"].startsWith("[")) {
+          const i = parsed["for"].lastIndexOf("]");
+          if (i >= 0) {
+            origin.remoteAddress = parsed["for"].slice(1, i);
+            origin.remotePort =
+              parseInt(parsed["for"].slice(i + 2)) || origin.remotePort;
+          }
+        } else {
+          const i = parsed["for"].lastIndexOf(":");
+          if (i >= 0) {
+            origin.remoteAddress = parsed["for"].slice(0, i);
+            origin.remotePort =
+              parseInt(parsed["for"].slice(i + 1)) || origin.remotePort;
           } else {
-            const i = parsed["by"].lastIndexOf(":");
-            if (i >= 0) {
-              origin.localAddress = parsed["by"].slice(0, i);
-              origin.localPort =
-                parseInt(parsed["by"].slice(i + 1)) || origin.localPort;
-            } else {
-              origin.localAddress = parsed["by"];
-            }
+            origin.remoteAddress = parsed["for"];
           }
         }
       }
+
+      if (parsed["by"]) {
+        if (parsed["by"].startsWith("[")) {
+          const i = parsed["by"].lastIndexOf("]");
+          if (i >= 0) {
+            origin.localAddress = parsed["by"].slice(1, i);
+            origin.localPort =
+              parseInt(parsed["by"].slice(i + 2)) || origin.localPort;
+          }
+        } else {
+          const i = parsed["by"].lastIndexOf(":");
+          if (i >= 0) {
+            origin.localAddress = parsed["by"].slice(0, i);
+            origin.localPort =
+              parseInt(parsed["by"].slice(i + 1)) || origin.localPort;
+          } else {
+            origin.localAddress = parsed["by"];
+          }
+        }
+      }
+      // }
     }
 
     cache.set(request, origin);

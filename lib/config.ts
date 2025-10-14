@@ -58,6 +58,7 @@ const options = {
 
   UDP_CONNECTION_REQUEST_PORT: { type: "int", default: 0 },
   FORWARDED_HEADER: { type: "string", default: "" },
+  ENFORCE_FORWARDED_SOURCE: { type: "bool", default: true},
 
   DOWNLOAD_TIMEOUT: { type: "int", default: 3600 },
   EXT_TIMEOUT: { type: "int", default: 3000 },
