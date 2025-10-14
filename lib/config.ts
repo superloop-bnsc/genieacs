@@ -90,7 +90,7 @@ const options = {
 
 const allConfig: { [name: string]: string | number } = {};
 
-function setConfig(name, value, commandLineArgument = false): boolean {
+export function setConfig(name, value, commandLineArgument = false): boolean {
   if (allConfig[name] != null) return true;
 
   // For compatibility with v1.1
