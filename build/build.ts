@@ -25,6 +25,10 @@ const execAsync = promisify(exec);
 
 const MODE = process.env["NODE_ENV"] || "production";
 
+// When set (via CLI `--no-git` or env `NO_GIT=1`) skip calling git
+const EXCLUDE_GIT = process.argv.includes("--no-git") ||
+  process.env["NO_GIT"] === "1";
+
 const INPUT_DIR = process.cwd();
 const OUTPUT_DIR = path.join(INPUT_DIR, "dist");
 
@@ -140,6 +144,20 @@ function generateSymbol(id: string, svgStr: string): string {
 
 async function getBuildMetadata(): Promise<string> {
   const date = new Date().toISOString().slice(2, 10).replaceAll("-", "");
+
+  // If git is excluded, fall back to hashing local package files
+  if (EXCLUDE_GIT) {
+    try {
+      const hash = createHash("md5");
+      const pkg = await fsAsync.readFile(path.join(INPUT_DIR, "package.json")).catch(() => null);
+      const shrink = await fsAsync.readFile(path.join(INPUT_DIR, "npm-shrinkwrap.json")).catch(() => null);
+      if (pkg) hash.update(pkg);
+      if (shrink) hash.update(shrink);
+      return date + hash.digest("hex").slice(0, 4);
+    } catch (e) {
+      return date + "0000";
+    }
+  }
 
   const [commit, diff, newFiles] = await Promise.all([
     execAsync("git rev-parse HEAD"),
